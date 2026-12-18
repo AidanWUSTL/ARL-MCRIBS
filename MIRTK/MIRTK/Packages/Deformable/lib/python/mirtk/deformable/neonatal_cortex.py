@@ -468,8 +468,15 @@ def remove_intersections(iname, oname=None, mask=None, max_attempt=10, smooth_it
     return oname
 
 # ------------------------------------------------------------------------------
-def remove_white_pial_intersections(iname, oname=None, mask=None, max_attempt=10, smooth_iter=1, smooth_lambda=1, region_id_array=_region_id_array):
-    """Smooth white and pial surfaces in an attempt to remove intersections between triangles of white and pial surface."""
+def remove_white_pial_intersections(iname, oname=None, mask=None, max_attempt=10, smooth_iter=1, smooth_lambda=1, region_id_array=_region_id_array,
+                                    allow_remaining=False):
+    """Smooth white and pial surfaces in an attempt to remove intersections between triangles of white and pial surface.
+
+    MCRIBS: the number of remaining intersections is written to stderr after
+    every attempt. With `allow_remaining=True`, intersections still left after
+    `max_attempt` produce a warning instead of an exception; the pial surface
+    may then cross the white surface at those places (check them in QC).
+    """
     iname = os.path.abspath(iname)
     if oname:
         oname = os.path.abspath(oname)
@@ -486,13 +493,17 @@ def remove_white_pial_intersections(iname, oname=None, mask=None, max_attempt=10
             # compute surface curvature
             run('calculate-surface-attributes', args=[oname, oname], opts={'H': curvature_array, 'vtk-curvatures': None})
             run('copy-pointset-attributes', args=[oname, oname], opts={'celldata-as-pointdata': region_id_array, 'unanimous': None})
+        sys.stderr.write("White/pial intersections in {}: {} before smoothing (max_attempt={}, smooth_iter={}, smooth_lambda={})\n"
+                         .format(os.path.basename(iname), cur, max_attempt, smooth_iter, smooth_lambda))
         itr = nbr = 1
         while cur > 0:
             itr += 1
-            if itr == 1 and verbose > 0:
-                print(("Trying to resolve {} remaining self-intersections of {}".format(cur, iname)))
             if itr > max_attempt:
-                raise Exception("Failed to resolve self-intersections of {}".format(iname))
+                if allow_remaining:
+                    sys.stderr.write("WARNING: {} white/pial intersections of {} remain after {} attempts; "
+                                     "continuing because allow_remaining is set\n".format(cur, iname, itr - 2))
+                    break
+                raise Exception("Failed to resolve self-intersections of {} ({} remaining)".format(iname, cur))
             # smooth intersected convex regions (sulci) of pial surface
             run('calculate-element-wise', args=[oname], opts=[('point-data', region_id_array), ('label', 3, 4),
                                                               ('mask', _collision_mask_array), ('set', 1), ('pad', 0),
@@ -518,6 +529,7 @@ def remove_white_pial_intersections(iname, oname=None, mask=None, max_attempt=10
             pre = cur
             cur = check_intersections(oname, oname)
             if cur >= pre: nbr += 1
+            sys.stderr.write("  attempt {}: {} intersections remaining (smoothing neighbourhood {})\n".format(itr - 1, cur, nbr))
         # remove auxiliary attributes
         del_mesh_attr(oname, pointdata=[region_id_array, curvature_array, smooth_mask_array, _collision_mask_array], celldata=_collision_type_array)
     return oname
@@ -1863,6 +1875,22 @@ def recon_pial_surface(name, t2w_image, wm_mask, gm_mask, white_mesh,
     opts = {k.replace('_', '-'): v for k, v in opts.items()}
     opts = {k[1:] if k.startswith('-') else k: v for k, v in opts.items()}
 
+    # MCRIBS: settings for the white/pial intersection removal (step 3 above).
+    # Popped here so they are not passed on to deform-mesh. Set them in the
+    # [recon-neonatal-cortex pial_model] section of the config, e.g.
+    #   white_pial_intersections_attempts       = 20
+    #   white_pial_intersections_iterations     = 1
+    #   white_pial_intersections_lambda         = 1
+    #   white_pial_intersections_allow_remaining = False
+    # Unset values keep the upstream defaults (10, 1, 1, False).
+    white_pial_kwargs = {
+        "max_attempt":     int(opts.pop("white-pial-intersections-attempts", 10)),
+        "smooth_iter":     int(opts.pop("white-pial-intersections-iterations", 1)),
+        "smooth_lambda":   float(opts.pop("white-pial-intersections-lambda", 1)),
+        "allow_remaining": str(opts.pop("white-pial-intersections-allow-remaining", False)).strip().lower()
+                           in ("1", "true", "yes", "on"),
+    }
+
     with ExitStack() as stack:
 
         mask = push_output(stack, os.path.join(temp, os.path.basename(base) + '-foreground.nii.gz'))
@@ -1938,7 +1966,7 @@ def recon_pial_surface(name, t2w_image, wm_mask, gm_mask, white_mesh,
 
             # resolve intersections between white and pial surface if any
             init_mesh = push_output(stack, nextname(cortex_mesh))
-            remove_white_pial_intersections(cortex_mesh, init_mesh, region_id_array=region_id_array)
+            remove_white_pial_intersections(cortex_mesh, init_mesh, region_id_array=region_id_array, **white_pial_kwargs)
             #run('copy-pointset-attributes', args=[cortex_mesh, cortex_mesh, init_mesh], opts={'celldata-as-pointdata': cortex_mask_array, 'unanimous': None})
             #remove_intersections(init_mesh, init_mesh, mask=cortex_mask_array)
             #del_mesh_attr(init_mesh, pointdata=cortex_mask_array)
