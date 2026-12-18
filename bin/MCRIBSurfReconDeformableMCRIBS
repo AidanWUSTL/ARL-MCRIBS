@@ -189,6 +189,13 @@ MRIBinarize --i ${OUTPUTPREFIX}_labelfusionimage_regions_brainstem_cut.nii.gz --
 W=`fslstats ${OUTPUTPREFIX}_labelfusionimage_regions_brainstem_cut_mask -w`
 fslroi ${OUTPUTPREFIX}_labelfusionimage_regions_brainstem_cut SurfReconDeformable/${SUBJID}/recon/regions $W
 fslroi ${OUTPUTPREFIX}_labelfusionimage_corticalhulldmap SurfReconDeformable/${SUBJID}/recon/cortical-hull-dmap $W
+# The crop above leaves only ~1 voxel around the brain, so the convex hull that
+# recon-neonatal-cortex starts from can extend past the image ("Surface outside
+# bounds of input image"). Pad both images by 5 voxels, as the hotfix's
+# subdivide_brain() does when it creates regions.nii.gz itself (that code path
+# is skipped here because regions.nii.gz already exists).
+ImageMath 3 SurfReconDeformable/${SUBJID}/recon/regions.nii.gz PadImage SurfReconDeformable/${SUBJID}/recon/regions.nii.gz 5 || exit 1
+ImageMath 3 SurfReconDeformable/${SUBJID}/recon/cortical-hull-dmap.nii.gz PadImage SurfReconDeformable/${SUBJID}/recon/cortical-hull-dmap.nii.gz 5 || exit 1
 rm -f ${OUTPUTPREFIX}_labelfusionimage_regions_brainstem_cut_mask.nii.gz ${OUTPUTPREFIX}_labelfusionimage_corticalhulldmap.nii.gz
 
 GMREPLACE=
